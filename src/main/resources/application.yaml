@@ -1,0 +1,44 @@
+spring:
+  application.name: ap-invoice-agent
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/apflow}
+    username: ${DB_USER:apflow}
+    password: ${DB_PASSWORD:}
+    hikari: {maximum-pool-size: "${DB_POOL:10}", connection-timeout: 3000}  # 等不到連線就回 503，不空等 30 秒
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:apflow}
+    password: ${RABBITMQ_PASSWORD:}
+    connection-timeout: 5s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template.mandatory: true
+    listener.simple: {concurrency: "${apflow.jobs.workers}", prefetch: 1, default-requeue-rejected: false}
+  servlet.multipart: {max-file-size: 10MB, max-request-size: 10MB}
+  ai.mcp.server: {name: apflow-case, protocol: stateless, type: sync}
+management:  # TRACING=true 時把鏈路送到 OTLP 收集端（Jaeger、Tempo、Langfuse 等）；不含業務內容
+  tracing: {export.enabled: "${TRACING:false}", sampling.probability: 1.0}
+  opentelemetry.tracing.export: {otlp.endpoint: "${OTLP_TRACES_URL:http://localhost:4318/v1/traces}", schedule-delay: 1s}
+  otlp.metrics.export.enabled: false
+  observations.enable: {tasks.scheduled.execution: false, spring.security: false}  # 每 500ms 一次的輪詢與安全過濾器只會淹沒重點
+apflow:
+  buyer-tax-id: ${BUYER_TAX_ID:}
+  user-password: ${APP_USER_PASSWORD:}
+  # 容差是政策，不寫死在程式：單價容差（比例）、金額容差（元）
+  price-tolerance: 0
+  amount-tolerance: 1
+  agent:
+    url: ${AGENT_URL:}
+    secret: ${AGENT_SECRET:}
+    photos: ${AGENT_PHOTOS:true}  # 模型不支援影像時設為 false，照片改由人工輸入
+    timeout: 180s            # 要大於 Agent 自己的時間上限，且小於 lease
+  jobs:
+    transport: rabbit        # rabbit 或 local（單機、不需 RabbitMQ）
+    max-attempts: 3
+    workers: ${JOB_WORKERS:4}  # 同時執行幾個任務；大多在等模型，可多於 CPU 核心數
+    poll-interval: 500ms
+    retry-delay: 5s          # 之後每次乘以 3
+    lease: 15m
+    outage-wait: 2m          # 連不上 Agent 時最多等多久，期間不消耗重試次數；超過就改用規則
+    redispatch-after: 5m     # 送出後遲遲沒人執行，視為訊息遺失並重送

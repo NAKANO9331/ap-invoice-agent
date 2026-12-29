@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: apflow
+      POSTGRES_USER: apflow
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?請先在 .env 設定 DB_PASSWORD}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pg:/var/lib/postgresql/data"]
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: apflow
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?請先在 .env 設定 RABBITMQ_PASSWORD}
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    volumes: ["mq:/var/lib/rabbitmq"]
+  agent:
+    profiles: [agent]
+    build: ./agent
+    environment:
+      AGENT_SECRET: ${AGENT_SECRET:-}
+      # Java 在本機執行時的位址；其他部署方式請覆寫
+      MCP_URL: ${MCP_URL:-http://host.docker.internal:8080/mcp}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_REASONING: ${LLM_REASONING:-}
+      LLM_STRUCTURED: ${LLM_STRUCTURED:-}
+      LLM_CONCURRENCY: ${LLM_CONCURRENCY:-8}
+      TRACING: ${TRACING:-false}
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:8100:8100"]
+    volumes: ["agent:/data"]
+  jaeger:
+    profiles: [tracing]
+    image: jaegertracing/jaeger:latest
+    ports: ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
+volumes: {pg: {}, mq: {}, agent: {}}

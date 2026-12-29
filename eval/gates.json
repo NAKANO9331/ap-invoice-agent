@@ -1,0 +1,4 @@
+{
+  "agent": {"critical_failures": {"max": 0}, "every_time": {"min": 0.8}, "not_from_model": {"max": 0.05}, "seconds_p95": {"max": 120}},
+  "photo": {"critical_failures": {"max": 0}, "field_accuracy": {"min": 0.98}, "seconds_p95": {"max": 60}}
+}
