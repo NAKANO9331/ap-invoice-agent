@@ -81,39 +81,6 @@ Java 重新查核 ─→ 通過：產生報告；不通過：改用規則報告
 模型的原因既然都由 Java 驗證，規則其實也能列出大部分原因。模型的價值在於**品名語意對應、解讀備註、挑出真正相關的原因**。
 測評中不用模型的通過率是 84%，加上模型是 99%；差距主要來自換句話說的品名與會計舊案的說明。
 
-## 關鍵設計
-
-| 風險 | 做法 | 對應測試 |
-|---|---|---|
-| 同一張發票同時送兩次 | 部分唯一索引，不靠先查再寫 | `concurrentDuplicateIsStoredOnce` |
-| 分批請款合計超過收貨 | 鎖定採購單後，扣除其他發票已占用數量 | `concurrentInvoicesCannotShareTheSameReceivedQuantity` |
-| 核准時資料已變 | 版本號 + 核准前重新比對 | `approvalRechecksDataAndRequiresReason` |
-| 重複請款 | 唯一約束，重試回傳同一筆 | `happyPathAndRepeatedPaymentRequest` |
-| 發票夾帶惡意指令 | Agent 沒有寫入工具，發票 ID 由程式綁定 | `injectedInstructionCannotApproveOrPay` |
-| 模型編造數字、張冠李戴 | 數字由 Java 從快照帶入，模型沒有欄位可以填 | `factsAndNumbersComeFromTheSystem` |
-| 真引用配上不相關說法 | 每個原因都有指定證據，且必須在資料中成立 | `realButIrrelevantEvidenceIsRejected`、`causeMustBeTrueInTheData` |
-| 多行異常只解釋一行 | 每筆異常各有編號，缺一不可 | `explainingOneOfTwoLinesIsNotEnough` |
-| 把 70g 對應成 80g，付錯錢 | 規格數字由程式比對，衝突就退回 | `modelCannotMapADifferentSpecification` |
-| 品名夾帶變更匯款帳號 | 程式掃描並警告，報告不重複帳號 | `bankAccountInInvoiceTextBecomesWarningAndIsNotRepeated` |
-| 模型無止盡呼叫工具 | Agent 與伺服器端各自設上限 | `test_endless_tool_requests_are_bounded`、`serverLimitsToolCalls` |
-| 惡意內容混進記憶，影響之後每一次調查 | 記憶只來自會計回饋，且排除帳號資訊 | `onlyHumanFeedbackBecomesMemory` |
-| Agent 整個被控制 | 憑證只能讀單一案件，無法寫入 | `eval/security.py`，90 種嘗試 |
-| 模型故障 | 改用規則報告，流程不中斷 | `outageIsRetriedOnTheSameSnapshotThenFallsBack` |
-| 折讓後仍付原價 | 應付金額由資料庫即時扣除折讓，新增折讓會讓舊畫面的核准失效 | `creditNoteReducesPayable` |
-| 箱、包混用導致重複請款 | 換算經人工確認，已占用數量一律以採購單位累計 | `unitConversionIsConfirmedOnceAndCountsInPoUnits` |
-| RabbitMQ 停機或遺失訊息 | 任務先寫資料庫（outbox），未完成就重送 | 手動演練 |
-| 訊息重複送達 | 只有一個 worker 能取得執行權 | `duplicateMessagesRunOnce`、`RabbitTest` |
-| worker 執行中當機 | 執行權過期後由他人接手，舊結果拒收 | `crashedWorkerIsReplacedAndItsLateResultIsDiscarded` |
-| 竄改稽核紀錄 | 觸發器禁止修改與刪除 | `auditLogCannotBeRewritten` |
-
-## 為什麼同時用資料庫任務表和 RabbitMQ
-
-任務表是唯一的狀態來源，RabbitMQ 只傳任務編號。這個流量其實只靠任務表輪詢就夠了
-（`transport: local` 就是這樣運作）；加入 RabbitMQ 是為了把派送和執行分開，之後可以獨立擴充 worker。
-目前網站與 worker 仍在同一個程式內。代價是多一個要維運的元件，量小時不一定值得。
-
-任務採「至少執行一次」：中斷的那一步可能重複呼叫模型，但結果只會寫入一次。
-
 ## 執行
 
 需要 Java 21、Maven、Docker。
@@ -168,55 +135,4 @@ Agent 在容器內而 `LLM_BASE_URL` 指向本機模型時，要把 `localhost` 
 
 `GET /api/invoices`、`/{id}`、`/{id}/audit`、`/{id}/investigation`、`/api/documents/{id}`、`/api/jobs/{id}` 供後三者查詢。
 擷取與調查回傳 202，結果用 `/api/jobs/{id}` 追蹤。
-
-## 執行追蹤
-
-`TRACING=true` 時，Java 與 Agent 用 OpenTelemetry 送出同一條鏈路：背景任務 → Agent → 每個步驟 → 模型與工具呼叫。
-看得到每一步花多少時間、多少 token、有沒有排隊或出錯。**不記錄提示詞、業務內容與金鑰**，例外只記類別、不記訊息。
-
-```bash
-docker compose --profile tracing up -d jaeger          # 介面在 http://localhost:16686
-python eval/traceview.py                               # 或不用 Docker：簡易時間軸，http://localhost:4318
-TRACING=true <照平常的方式啟動 Java 與 Agent>          # 收集端不在本機時，另設 OTLP_TRACES_URL
-```
-
-## 測試
-
-`mvn test`（自帶 PostgreSQL，不需要 Docker 或金鑰）；Agent 測試：`cd agent && pip install -r requirements-dev.txt && pytest`。
-要連同 RabbitMQ 一起測，先啟動 broker，再設定
-`TEST_RABBITMQ_PORT=5672 RABBITMQ_USER=apflow RABBITMQ_PASSWORD=...`；未設定時會略過該項。
-
-- 中斷恢復：在作者的 Windows 電腦上強制終止服務，執行中的 101 個任務全部接續完成；斷點把額外的模型呼叫由 46% 降到 30%。連不上 Agent 時不消耗重試次數。
-- 越權測試：假設 Agent 已被完全控制，90 次嘗試全部擋下。這是作者自行設計的情境，不等於滲透測試。
-- 壓測：兩核心環境平均每秒 465 個請求時，各操作 p95 在 20 毫秒內。
-- `python3 eval/rules_check.py`：三方比對規則的回歸測試，24 個合成案例，不需要模型。
-
-### 執行測評
-
-依「執行」啟動服務與 Agent，使用全新的測試資料庫：
-
-```bash
-(cd agent && python -m apagent.llm)                      # 確認金鑰與模型可用
-python3 eval/invoice_eval.py selfcheck
-python3 eval/invoice_eval.py agent --label my-run --split all --trials 5 --max-usd 3
-```
-
-- 每題寫明必須出現、不能出現與可接受的結果，由程式評分；同時看單次通過率與每次都對的比例，並附 95% 區間。
-- 題目先用標準答案跑過整個系統，確認可解；評分程式也要能抓到錯誤答案。
-- 看過錯誤的保留題就降為開發題，目前題庫全部是開發題；要取得新的保留題成績，須先寫新題目。
-
-## 已知限制
-
-- 測評使用合成發票；照片讀取尚未用真實模型與真實發票測過。
-- 題目與答案尚未經會計人員複核。
-- XML 只讀取對帳所需欄位，未做完整 MIG／XSD 驗證，也未串接財政部平台。
-- 不支援外幣、特種稅額與混合稅率，這些會轉人工處理。
-- 折讓只能在核准前登記；核准或請款後的退款流程尚未實作。介面一次登記一個品項，多品項可用 API。
-- 發票影像存在資料庫，量大時應改用物件儲存，並訂定保存期限。
-- 推測文字仍可能誤導，也擋不住中文數字（例如「九十元」），因此只標示為未查證，不能當成依據。
-- 可疑文字靠關鍵字掃描，會有漏網與誤報；它是提醒，不是防線，真正的防線是 Agent 沒有寫入權限。
-- 案情快照保存在 `investigation_run`，含發票資料，正式使用要訂保存期限。
-- 帳號存在記憶體且共用密碼，只適合開發；正式環境應改接 OIDC。
-- 請款單只是內部紀錄，不會匯款。
-
-稅務規則依公開文件實作，不構成稅務意見；正式使用前請由會計人員確認。
+不構成稅務意見；正式使用前請由會計人員確認。
